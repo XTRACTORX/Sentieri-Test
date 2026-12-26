@@ -1,5 +1,5 @@
-const SHELL = "sentieri-v2.3", TILES = "tiles-v2", MAX_TILES = 2500;
-const FILES = ["./", "index.html", "app.js?v=2.3", "manifest.webmanifest", "icon-192.png", "icon-512.png",
+const SHELL = "sentieri-v2.4", TILES = "tiles-v2", MAX_TILES = 2500;
+const FILES = ["./", "index.html", "app.js?v=2.4", "manifest.webmanifest", "icon-192.png", "icon-512.png",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"];
 

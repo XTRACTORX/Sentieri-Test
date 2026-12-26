@@ -134,7 +134,7 @@ function renderLayers() {
   const changed = () => { store("settings", settings); applyLayers(); renderLayers(); };
   $("#layers").replaceChildren(base("map", "Mappa"), base("sat", "Satellite"), base("topo", "Curve di livello"), el("hr"),
     opt("Segnavia", settings.trails, () => { settings.trails = !settings.trails; changed(); }),
-    el("small", { textContent: "Versione 2.3" }));
+    el("small", { textContent: "Versione 2.4. Sentieri regionali: Sardegna Sentieri (Forestas), licenza CC BY-NC-SA" }));
 }
 $("#bLayers").onclick = () => { renderLayers(); $("#layers").hidden = !$("#layers").hidden; };
 map.on("click", () => { $("#layers").hidden = true; hideResults(); });
@@ -282,6 +282,47 @@ map.on("move", () => { if (!decluttering && dots.length) { decluttering = true; 
 map.on("dragend", () => { if (found.length && !current && !navRoute) $("#again").hidden = false; });
 $("#again").onclick = () => $("#tTrails").click();
 
+/* ---------- catasto regionale Sardegna Sentieri ---------- */
+const RES = "https://catasto.forestas.maphub.it/api/";
+let resPromise = null;
+const json = async url => { const r = await fetch(url, { signal: AbortSignal.timeout(45000) }); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
+const text = v => typeof v === "string" ? v : v?.it || v?.en || "";
+function thin(line) {
+  const pts = line.map(c => [+c[1].toFixed(5), +c[0].toFixed(5)]), out = [pts[0]];
+  for (const p of pts) if (dist(out.at(-1), p) > 12) out.push(p);
+  if (out.at(-1) !== pts.at(-1)) out.push(pts.at(-1));
+  return out;
+}
+async function downloadRes() {
+  const ids = ((await json(RES + "v2/elasticsearch?app=forestas_1")).hits || []).map(h => h.id), out = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    toast(`Scarico il catasto sardo (solo la prima volta): ${Math.round(i / ids.length * 100)}%`, 15000);
+    const groups = [0, 10, 20, 30].map(k => ids.slice(i + k, i + k + 10)).filter(g => g.length);
+    const pages = await Promise.all(groups.map(g => { const url = RES + "ec/track/multiple?ids=" + g.join(","); return json(url).catch(() => json(url)); }));
+    for (const f of pages.flatMap(p => p.features || [])) {
+      const g = f.geometry, p = f.properties || {};
+      const segs = (g?.type === "LineString" ? [g.coordinates] : g?.type === "MultiLineString" ? g.coordinates : []).filter(l => l.length > 1).map(thin);
+      if (segs.length) out.push({ id: "res" + p.id, segs, tags: { ref: text(p.ref), name: text(p.name), cai_scale: text(p.cai_scale), distance: p.distance } });
+    }
+  }
+  if (!out.length) throw new Error("nessun percorso ricevuto");
+  toast("Catasto sardo scaricato");
+  return out;
+}
+const sameRef = r => (r || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+async function addRes(id, box) {
+  const [s, w, n, e] = box.split(",").map(Number);
+  if (n < 38.8 || s > 41.35 || e < 8 || w > 9.9) return;
+  try {
+    resPromise ||= cached("res", 30, downloadRes).catch(err => { resPromise = null; throw err; });
+    const here = (await resPromise).filter(t => t.segs.some(l => l.some(p => p[0] >= s && p[0] <= n && p[1] >= w && p[1] <= e)));
+    if (id !== searchId || !here.length) return;
+    const from = me || [map.getCenter().lat, map.getCenter().lng], refs = new Set(here.map(t => sameRef(t.tags.ref)).filter(Boolean));
+    const res = here.map(t => { const l = t.segs[0], center = l[l.length >> 1]; return { ...t, center, away: dist(from, center) }; });
+    found = [...res, ...found.filter(t => !refs.has(sameRef(t.tags.ref)))].sort((a, b) => (a.away ?? 1e9) - (b.away ?? 1e9));
+    if (listOpen) showList();
+  } catch (err) { if (id === searchId) toast("Catasto Sardegna Sentieri non raggiungibile: " + err.message, 8000); }
+}
 function areaBox() {
   const b = map.getBounds(), step = b.getNorth() - b.getSouth() > .3 ? .1 : .05;
   return [Math.floor(b.getSouth() / step) * step, Math.floor(b.getWest() / step) * step, Math.ceil(b.getNorth() / step) * step, Math.ceil(b.getEast() / step) * step].map(n => n.toFixed(2)).join(",");
@@ -310,7 +351,7 @@ $("#tTrails").onclick = async () => {
     if (id !== searchId) return;
     toast(e.message, 5000);
     if (!found.length && listOpen) panel(el("h2", { textContent: "Ricerca non riuscita" }), el("p", { className: "mut", textContent: e.message }), el("div", { className: "chips" }, chip("Riprova", () => $("#tTrails").click(), "pri")));
-  }
+  } finally { addRes(id, box); }
 };
 function showList() {
   setTab("tTrails"); listOpen = true; showDots(visible());
