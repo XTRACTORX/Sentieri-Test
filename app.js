@@ -71,13 +71,12 @@ map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitc
 map.addControl(new maplibregl.ScaleControl(), "bottom-left");
 map.on("moveend", () => store("view", { c: map.getCenter(), z: map.getZoom() }));
 
-const data = { trail: [], route: [], rec: [], found: [] };
-let ready = false, baseLayers = [];
+const data = { trail: [], route: [], rec: [] };
+let ready = false, baseLayers = [], labelLayers = [];
 const lines = segs => ({ type: "Feature", geometry: { type: "MultiLineString", coordinates: segs.filter(s => s.length > 1).map(s => s.map(ll)) } });
-const points = list => ({ type: "FeatureCollection", features: list.map(t => ({ type: "Feature", properties: { id: t.id }, geometry: { type: "Point", coordinates: ll(t.center) } })) });
 function setData(name, value) {
   data[name] = value;
-  if (ready) map.getSource(name).setData(name === "found" ? points(value) : lines(value));
+  if (ready) map.getSource(name).setData(lines(value));
 }
 
 const settings = load("settings", { base: "map", trails: true, voice: true });
@@ -86,6 +85,7 @@ const raster = (tiles, maxzoom, attribution) => ({ type: "raster", tiles: [tiles
 
 map.on("load", () => {
   baseLayers = map.getStyle().layers.filter(l => l.type !== "symbol").map(l => l.id);
+  labelLayers = map.getStyle().layers.filter(l => l.type === "symbol" && l.layout?.["text-field"]).map(l => l.id);
   const firstLayer = map.getStyle().layers[0]?.id;
   const firstSymbol = map.getStyle().layers.find(l => l.type === "symbol")?.id;
   map.addSource("dem", DEM);
@@ -98,14 +98,11 @@ map.on("load", () => {
   map.addLayer({ id: "topo", type: "raster", source: "topo" });
   map.addLayer({ id: "marks", type: "raster", source: "marks", paint: { "raster-opacity": .85 } });
   for (const n of ["trail", "route", "rec"]) map.addSource(n, { type: "geojson", data: lines(data[n]) });
-  map.addSource("found", { type: "geojson", data: points(data.found) });
   const line = (id, source, color, width) => map.addLayer({ id, type: "line", source, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": color, "line-width": width } });
   line("trail-bg", "trail", "#fff", 9); line("trail", "trail", "#e8471d", 5);
   line("route-bg", "route", "#0b4fb3", 10); line("route", "route", "#3b8cff", 6);
   line("rec", "rec", "#8e24aa", 5);
-  map.addLayer({ id: "found", type: "circle", source: "found", paint: { "circle-radius": 9, "circle-color": "#14624a", "circle-stroke-color": "#fff", "circle-stroke-width": 3 } });
   ready = true; applyLayers();
-  map.on("click", "found", e => { const t = found.find(f => f.id === e.features[0].properties.id); if (t) openTrail(t); });
 });
 map.on("error", e => console.warn(e.error?.message));
 
@@ -116,9 +113,7 @@ function applyLayers() {
   show("sat", settings.base === "sat"); show("topo", settings.base === "topo");
   show("shade", settings.base === "map"); show("marks", settings.trails);
   // sul satellite le etichette vanno chiare con bordo scuro
-  for (const l of map.getStyle().layers) if (l.type === "symbol" && l.layout?.["text-field"]) {
-    applyLabel(l.id, settings.base === "sat"); show(l.id, settings.base !== "topo");
-  }
+  for (const id of labelLayers) { applyLabel(id, settings.base === "sat"); show(id, settings.base !== "topo"); }
 }
 const labelPaint = {};
 function applyLabel(id, dark) {
@@ -135,7 +130,7 @@ function renderLayers() {
   const changed = () => { store("settings", settings); applyLayers(); renderLayers(); };
   $("#layers").replaceChildren(base("map", "Mappa"), base("sat", "Satellite"), base("topo", "Curve di livello"), el("hr"),
     opt("Segnavia", settings.trails, () => { settings.trails = !settings.trails; changed(); }),
-    el("small", { textContent: "Versione 2.1" }));
+    el("small", { textContent: "Versione 2.2" }));
 }
 $("#bLayers").onclick = () => { renderLayers(); $("#layers").hidden = !$("#layers").hidden; };
 map.on("click", () => { $("#layers").hidden = true; hideResults(); });
@@ -154,7 +149,7 @@ const SIZES = { peek: () => 150, half: () => (innerHeight - tabsH()) * .46, full
 let size = "half";
 function setSize(s) { size = s; sheet.style.height = SIZES[s]() + "px"; }
 function panel(...kids) { $("#panel").replaceChildren(...kids.filter(Boolean)); $("#panel").scrollTop = 0; sheet.hidden = false; setSize(size === "peek" ? "half" : size); }
-function closePanel() { sheet.hidden = true; setTab(null); }
+function closePanel() { listOpen = false; openId++; sheet.hidden = true; setTab(null); }
 function setTab(id) { for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.id === id); }
 const padding = () => ({ top: 90, left: 40, right: 70, bottom: sheet.hidden ? 40 : Math.min(SIZES[size](), innerHeight * .5) + 20 });
 let drag = null;
@@ -170,19 +165,45 @@ $("#handle").onpointerup = $("#handle").onpointercancel = () => {
 };
 
 /* ================= Overpass e sentieri ================= */
-async function overpass(query) {
-  for (const url of OVERPASS) {
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
-    try {
-      const r = await fetch(url, { method: "POST", body: new URLSearchParams({ data: query }), signal: ctl.signal });
-      if (!r.ok) throw new Error(r.status);
-      const j = await r.json();
-      if (j.remark && /error|timed out/i.test(j.remark)) throw new Error(j.remark);
-      return j.elements;
-    } catch (e) { console.warn(url, e); }
-    finally { clearTimeout(t); }
-  }
-  throw new Error("Server dei sentieri occupati, riprova tra un minuto");
+/* parte dal server che ha risposto l'ultima volta; se tarda, interroga anche il successivo e vince il primo */
+function overpass(query) {
+  const first = load("server", OVERPASS[0]), urls = [...OVERPASS].sort((a, b) => (b === first) - (a === first));
+  return new Promise((resolve, reject) => {
+    const ctls = []; let next = 0, failed = 0, done = false, hedge;
+    const start = () => {
+      clearTimeout(hedge);
+      if (done || next >= urls.length) return;
+      const url = urls[next++], ctl = new AbortController(), limit = setTimeout(() => ctl.abort(), 30000);
+      ctls.push(ctl);
+      fetch(url, { method: "POST", body: new URLSearchParams({ data: query }), signal: ctl.signal })
+        .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(j => {
+          if (j.remark && /error|timed out/i.test(j.remark)) throw new Error(j.remark);
+          if (done) return;
+          done = true; clearTimeout(hedge); store("server", url);
+          ctls.forEach(c => c !== ctl && c.abort()); resolve(j.elements);
+        })
+        .catch(e => {
+          if (done) return;
+          console.warn(url, e);
+          if (++failed === urls.length) { done = true; reject(new Error("Server dei sentieri occupati, riprova tra un minuto")); }
+          else start();
+        })
+        .finally(() => clearTimeout(limit));
+      hedge = setTimeout(start, 3500);
+    };
+    start();
+  });
+}
+async function cached(key, days, get) {
+  const url = "/_data/" + key; let old;
+  try { old = await (await (await caches.open("data-v1")).match(url))?.json(); } catch {}
+  if (old && Date.now() - old.at < days * 864e5) return old.value;
+  try {
+    const value = await get();
+    if (value.length) try { await (await caches.open("data-v1")).put(url, new Response(JSON.stringify({ at: Date.now(), value }))); } catch {}
+    return value;
+  } catch (e) { if (old) return old.value; throw e; }
 }
 function stitch(ways) {
   const rest = ways.filter(w => w.length > 1).map(w => w.slice()), out = [];
@@ -206,47 +227,111 @@ function stitch(ways) {
   return out.sort((a, b) => lineLen([b]) - lineLen([a]));
 }
 
-let found = [];
+let found = [], filter = "all", listOpen = false, searchId = 0, openId = 0, dots = [], endMarkers = [];
 const title = t => t.tags.name || (t.tags.ref ? "Sentiero " + t.tags.ref : "Sentiero senza nome");
 const difficulty = g => g.cai_scale ? "CAI " + g.cai_scale : (g.sac_scale || "").replace(/_/g, " ");
+function level(g) {
+  const c = (g.cai_scale || "").toUpperCase(), s = g.sac_scale || "";
+  if (c.startsWith("EE") || /demanding_mountain|alpine/.test(s)) return "hard";
+  if (c === "E" || s === "mountain_hiking") return "mid";
+  if (c === "T" || s === "hiking") return "easy";
+  return "none";
+}
+const visible = () => found.filter(t => filter === "all" || level(t.tags) === filter);
 function trailItem(t, onclick) {
   const g = t.tags, info = [g.distance && parseFloat(g.distance) + " km", difficulty(g), t.away != null && "a " + km(t.away)].filter(Boolean).join(" · ");
-  return el("button", { className: "item", onclick }, el("span", { className: "badge", textContent: (g.ref || "•").slice(0, 6) }),
-    el("div", {}, el("div", { textContent: title(t) }), el("small", { textContent: info })), el("span", { textContent: "›" }));
+  return el("button", { className: "card " + level(g), onclick }, el("span", { className: "badge", textContent: (g.ref || "•").slice(0, 6) }),
+    el("div", {}, el("div", { className: "name", textContent: title(t) }), el("small", { textContent: info })), el("span", { className: "mut", textContent: "›" }));
+}
+const loading = text => [el("div", { className: "loading" }, el("span", { className: "spin" }), text), el("div", { className: "skel" }), el("div", { className: "skel" }), el("div", { className: "skel" })];
+
+function showDots(list) {
+  dots.forEach(d => d.marker.remove());
+  dots = list.filter(t => t.center).map(t => {
+    const node = el("button", { className: "poi " + level(t.tags), onclick: e => { e.stopPropagation(); tapDot(t); } },
+      el("span", { className: "dot", textContent: (t.tags.ref || "").slice(0, 4) }), el("span", { className: "tag", textContent: title(t) }));
+    node.setAttribute("aria-label", title(t));
+    return { t, node, marker: new maplibregl.Marker({ element: node, anchor: "left", offset: [-15, 0] }).setLngLat(ll(t.center)).addTo(map) };
+  });
+  declutter();
+}
+/* se più puntini si sovrappongono, chiede quale sentiero aprire */
+function tapDot(t) {
+  const p = map.project(ll(t.center)), near = dots.map(d => d.t).filter(o => { const q = map.project(ll(o.center)); return Math.hypot(p.x - q.x, p.y - q.y) < 24; });
+  if (near.length < 2) return openTrail(t);
+  listOpen = false; openId++; size = "half";
+  panel(el("h2", { textContent: `${near.length} sentieri in questo punto` }), el("div", { className: "chips" }, chip("Tutti i sentieri", showList)), ...near.map(o => trailItem(o, () => openTrail(o))));
+}
+/* mostra un nome solo dove non copre altri puntini o nomi */
+function declutter() {
+  const used = dots.map(d => { const p = map.project(ll(d.t.center)); return { d, p, box: [p.x - 15, p.y - 15, p.x + 15, p.y + 15] }; });
+  const taken = used.map(u => u.box);
+  for (const { d, p, box } of used) {
+    const tag = d.node.lastChild; tag.hidden = false;
+    const r = [p.x + 17, p.y - 13, p.x + 17 + tag.offsetWidth, p.y + 13];
+    if (taken.some(b => b !== box && r[0] < b[2] && r[2] > b[0] && r[1] < b[3] && r[3] > b[1])) tag.hidden = true;
+    else taken.push(r);
+  }
+}
+let decluttering = false;
+map.on("move", () => { if (!decluttering && dots.length) { decluttering = true; requestAnimationFrame(() => { decluttering = false; declutter(); }); } });
+map.on("dragend", () => { if (found.length && !current && !navRoute) $("#again").hidden = false; });
+$("#again").onclick = () => $("#tTrails").click();
+
+function areaBox() {
+  const b = map.getBounds(), step = b.getNorth() - b.getSouth() > .3 ? .1 : .05;
+  return [Math.floor(b.getSouth() / step) * step, Math.floor(b.getWest() / step) * step, Math.ceil(b.getNorth() / step) * step, Math.ceil(b.getEast() / step) * step].map(n => n.toFixed(2)).join(",");
 }
 $("#tTrails").onclick = async () => {
-  if (navRoute) return toast("Prima termina la navigazione");
+  if (navRoute?.active) return toast("Prima termina la navigazione");
   if (map.getZoom() < 10) return toast("Ingrandisci di più la zona, poi riprova");
-  const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(n => n.toFixed(5)).join(",");
-  const btn = $("#tTrails"); btn.disabled = true; setTab("tTrails"); toast("Cerco i sentieri…", 0);
+  endNav(); current && closeTrail(false);
+  const id = ++searchId, box = areaBox(), query = out => `[out:json][timeout:25];(relation["route"="hiking"](${box});relation["route"="foot"](${box}););out ${out} 120;`;
+  $("#again").hidden = true; setTab("tTrails"); found = []; showDots([]); listOpen = true; size = "half";
+  panel(el("h2", { textContent: "Sentieri in zona" }), ...loading("Cerco i sentieri…"));
   try {
-    const els = await overpass(`[out:json][timeout:25];relation["type"~"^(route|superroute)$"]["route"~"^(hiking|foot)$"](${box});out tags center 120;`);
-    const from = me || [map.getCenter().lat, map.getCenter().lng];
-    found = els.map(e => {
-      const center = e.center && [e.center.lat, e.center.lon];
-      return { id: e.id, tags: e.tags || {}, center, away: center ? dist(from, center) : null };
-    }).sort((a, b) => (a.away ?? 1e9) - (b.away ?? 1e9));
-    toast(""); current && closeTrail(false); showList();
-  } catch (e) { toast(e.message, 5000); }
-  btn.disabled = false;
+    /* prima l'elenco, che è rapido; le posizioni sulla mappa arrivano subito dopo */
+    const els = await cached("list_" + box, 7, () => overpass(query("tags")));
+    if (id !== searchId) return;
+    found = els.map(e => ({ id: e.id, tags: e.tags || {}, center: null, away: null })).sort((a, b) => title(a).localeCompare(title(b), "it", { numeric: true }));
+    filter = "all"; if (listOpen) showList();
+    if (!found.length) return;
+    const pos = await cached("pos_" + box, 7, () => overpass(query("ids center")));
+    if (id !== searchId) return;
+    const from = me || [map.getCenter().lat, map.getCenter().lng], where = new Map(pos.map(e => [e.id, e.center]));
+    for (const t of found) { const c = where.get(t.id); if (c) { t.center = [c.lat, c.lon]; t.away = dist(from, t.center); } }
+    found.sort((a, b) => (a.away ?? 1e9) - (b.away ?? 1e9));
+    if (listOpen) { const y = $("#panel").scrollTop; showList(); $("#panel").scrollTop = y; }
+  } catch (e) {
+    if (id !== searchId) return;
+    toast(e.message, 5000);
+    if (!found.length && listOpen) panel(el("h2", { textContent: "Ricerca non riuscita" }), el("p", { className: "mut", textContent: e.message }), el("div", { className: "chips" }, chip("Riprova", () => $("#tTrails").click(), "pri")));
+  }
 };
 function showList() {
-  setTab("tTrails"); setData("found", found.filter(f => f.center));
+  setTab("tTrails"); listOpen = true; showDots(visible());
   if (!found.length) return panel(el("h2", { textContent: "Nessun sentiero qui" }), el("p", { className: "mut", textContent: "Sposta la mappa o allarga la zona e riprova." }));
-  panel(el("h2", { textContent: found.length === 1 ? "1 sentiero in zona" : `${found.length} sentieri in zona` }), ...found.map(t => trailItem(t, () => openTrail(t))));
+  const list = visible(), pick = (id, label) => chip(label, () => { filter = id; showList(); }, "f " + id + (filter === id ? " pri" : ""));
+  panel(el("h2", { textContent: list.length === 1 ? "1 sentiero in zona" : `${list.length} sentieri in zona` }),
+    found.some(t => level(t.tags) !== "none") && el("div", { className: "chips" }, pick("all", "Tutti"), pick("easy", "Turistici"), pick("mid", "Escursionistici"), pick("hard", "Esperti")),
+    ...list.map(t => trailItem(t, () => openTrail(t))));
 }
 async function openTrail(t) {
   if (t.segs) return select(t);
-  toast("Carico il percorso…", 0);
+  const id = ++openId; listOpen = false; size = "half";
+  panel(el("h2", { textContent: title(t) }), ...loading("Carico il percorso…"));
   try {
-    let els = await overpass(`[out:json][timeout:25];relation(${t.id});out geom;`);
-    const skip = /alternative|excursion|connection|approach|platform/;
-    let ways = (els[0]?.members || []).filter(m => m.type === "way" && m.geometry && !skip.test(m.role));
-    if (!ways.length) ways = await overpass(`[out:json][timeout:25];relation(${t.id})->.a;(.a;rel(r.a);)->.b;way(r.b);out geom;`);
-    const segs = stitch(ways.map(w => w.geometry.filter(Boolean).map(p => [p.lat, p.lon])));
-    if (!segs.length) return toast("Percorso senza geometria");
-    t.segs = segs; toast(""); select(t);
-  } catch (e) { toast(e.message, 5000); }
+    const segs = await cached("geo_" + t.id, 30, async () => {
+      const els = await overpass(`[out:json][timeout:25];relation(${t.id});out geom;`);
+      const skip = /alternative|excursion|connection|approach|platform/;
+      let ways = (els[0]?.members || []).filter(m => m.type === "way" && m.geometry && !skip.test(m.role));
+      if (!ways.length) ways = await overpass(`[out:json][timeout:25];relation(${t.id})->.a;(.a;rel(r.a);)->.b;way(r.b);out geom;`);
+      return stitch(ways.map(w => w.geometry.filter(Boolean).map(p => [p.lat, p.lon])));
+    });
+    if (id !== openId) return;
+    if (!segs.length) throw new Error("Percorso senza geometria");
+    t.segs = segs; select(t);
+  } catch (e) { if (id === openId) { toast(e.message, 5000); if (found.length) showList(); else closePanel(); } }
 }
 
 /* ---------- scheda del percorso ---------- */
@@ -259,11 +344,17 @@ function fit(pts, pad = padding()) {
 }
 function select(t) {
   endNav(); stopFollow(); current = t; size = "half";
-  setData("trail", t.segs); setData("found", []);
+  setData("trail", t.segs); showDots([]); listOpen = false; $("#again").hidden = true;
   showTrail(); fit(t.segs.flat());
 }
 function walkTime(len, up) { return (len / 4000 + up / 400) * 3600; }
+function markEnds(t) {
+  endMarkers.forEach(m => m.remove());
+  const main = t.segs[0], mark = (p, text, cls) => new maplibregl.Marker({ element: el("div", { className: "end " + cls, textContent: text }) }).setLngLat(ll(p)).addTo(map);
+  endMarkers = [mark(main.at(-1), "B", "b"), mark(main[0], "A", "a")];
+}
 function showTrail() {
+  markEnds(current);
   const t = current, isSaved = saved().some(s => s.id === t.id), len = lineLen(t.segs);
   const stats = el("div", { className: "stats" }, stat(km(len), "lunghezza"), stat(difficulty(t.tags) || "n.d.", "difficoltà"), stat("≈" + duration(walkTime(len, 0)), "a piedi"));
   const prof = el("div"), weather = el("div");
@@ -290,7 +381,7 @@ function startPoint(t) {
   return me && dist(me, b) < dist(me, a) ? b : a;
 }
 function closeTrail(back = true) {
-  stopFollow(); current = null; setData("trail", []); profileMarker?.remove();
+  stopFollow(); current = null; setData("trail", []); profileMarker?.remove(); endMarkers.forEach(m => m.remove());
   if (!back) return;
   found.length ? showList() : closePanel();
 }
@@ -449,7 +540,7 @@ async function planRoute(to, label, mode, trail = null) {
     const r = await fetchRoute(from, to, mode);
     toast("");
     navRoute = { ...r, to, label, mode, trail, active: false };
-    size = "half"; setData("route", [r.coords]);
+    size = "half"; listOpen = false; openId++; showDots([]); $("#again").hidden = true; setData("route", [r.coords]);
     destMarker?.remove(); destMarker = new maplibregl.Marker({ color: "#c5221f" }).setLngLat(ll(to)).addTo(map);
     showRoute(); fit([from, to, ...r.coords]);
   } catch (e) { toast(e.message === "Failed to fetch" ? "Navigatore non raggiungibile" : e.message, 5000); }
@@ -539,7 +630,7 @@ async function search() {
   } catch (e) { if (e.name !== "AbortError") toast("Ricerca non riuscita: controlla la connessione"); }
 }
 function showPlace(p) {
-  hideResults(); $("#q").value = p.name; $("#q").blur(); endNav(); current && closeTrail(false); setTab(null); size = "half";
+  listOpen = false; openId++; $("#again").hidden = true; hideResults(); $("#q").value = p.name; $("#q").blur(); endNav(); current && closeTrail(false); setTab(null); size = "half";
   destMarker?.remove(); destMarker = new maplibregl.Marker({ color: "#c5221f" }).setLngLat(ll(p.at)).addTo(map);
   panel(el("h2", { textContent: p.name }), el("div", { className: "mut", textContent: p.where }),
     el("div", { className: "chips" },
@@ -584,6 +675,7 @@ function drawRec() {
   if (rec && b.length) recValues().forEach((v, i) => b[i].textContent = v);
 }
 function showRec() {
+  listOpen = false; openId++;
   setTab("tRec"); size = "half";
   const [len, time, up] = recValues();
   panel(
@@ -620,7 +712,7 @@ recButton();
 /* ================= salvati e GPX ================= */
 $("#tMine").onclick = () => {
   if (navRoute?.active) return toast("Prima termina la navigazione");
-  endNav(); setTab("tMine"); size = "half";
+  endNav(); setTab("tMine"); size = "half"; listOpen = false; openId++;
   const list = saved();
   panel(el("h2", { textContent: "I tuoi percorsi" }),
     el("div", { className: "chips" }, chip("Importa GPX", () => $("#file").click(), "pri")),

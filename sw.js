@@ -1,11 +1,11 @@
-const SHELL = "sentieri-v2.1", TILES = "tiles-v2", MAX_TILES = 2500;
-const FILES = ["./", "index.html", "app.js?v=2.1", "manifest.webmanifest", "icon-192.png", "icon-512.png",
+const SHELL = "sentieri-v2.2", TILES = "tiles-v2", MAX_TILES = 2500;
+const FILES = ["./", "index.html", "app.js?v=2.2", "manifest.webmanifest", "icon-192.png", "icon-512.png",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"];
 
-self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(
-  caches.keys().then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== TILES).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+  caches.keys().then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== TILES && k !== "data-v1").map(k => caches.delete(k)))).then(() => self.clients.claim())));
 
 async function put(name, request, res) {
   const cache = await caches.open(name);

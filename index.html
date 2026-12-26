@@ -59,6 +59,23 @@ h2{font-size:19px;margin:0 0 4px}
 .me{width:22px;height:22px;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 0 0 8px rgba(26,115,232,.2),var(--sh)}
 .pin{width:18px;height:18px;border-radius:50%;background:var(--warn);border:3px solid #fff;box-shadow:var(--sh)}
 .maplibregl-ctrl-bottom-left,.maplibregl-ctrl-bottom-right{font-size:10px}
+.card{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px;margin-bottom:8px;border:1px solid var(--line);border-radius:14px}
+.card:active{background:var(--soft)}
+.card>div{flex:1;min-width:0}
+.name{font-weight:600}
+.easy{--lv:#188a55}.mid{--lv:#1a6fd8}.hard{--lv:#d0342c}.none{--lv:#56655e}.all{--lv:var(--acc)}
+.card .badge{background:var(--lv);color:#fff}
+.chip.f{color:var(--lv)}.chip.f.pri{background:var(--lv);border-color:var(--lv);color:#fff}
+.poi{display:flex;align-items:center;gap:2px;color:#1f2421}
+.poi .dot{width:30px;height:30px;border-radius:50%;background:var(--lv);color:#fff;border:2.5px solid #fff;box-shadow:var(--sh);display:grid;place-items:center;font-size:10px;font-weight:700}
+.poi .tag{background:#fff;border-radius:8px;padding:3px 8px;box-shadow:var(--sh);font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.end{width:28px;height:28px;border-radius:50%;border:3px solid #fff;box-shadow:var(--sh);display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
+.end.a{background:#188a55}.end.b{background:#1f2421}
+#again{position:fixed;left:50%;transform:translateX(-50%);top:calc(72px + env(safe-area-inset-top));z-index:5;background:var(--bg);color:var(--acc);font-weight:600;border-radius:22px;padding:10px 16px;box-shadow:var(--sh);white-space:nowrap}
+.loading{display:flex;align-items:center;gap:10px;margin:8px 0 12px;color:var(--mut)}
+.spin{width:18px;height:18px;border-radius:50%;border:2.5px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
+.skel{height:56px;border-radius:14px;background:var(--soft);margin-bottom:8px;animation:pulse 1.2s ease-in-out infinite alternate}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{to{opacity:.4}}
 </style>
 </head>
 <body>
@@ -85,6 +102,7 @@ h2{font-size:19px;margin:0 0 4px}
 </div>
 <div id="layers" hidden></div>
 <div id="alert" hidden></div>
+<button id="again" hidden>Cerca in questa zona</button>
 <div id="pill" hidden></div>
 <section id="sheet" hidden><div id="handle"></div><div id="panel"></div></section>
 
@@ -112,6 +130,6 @@ h2{font-size:19px;margin:0 0 4px}
 </svg>
 
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
-<script src="app.js?v=2.1"></script>
+<script src="app.js?v=2.2"></script>
 </body>
 </html>
