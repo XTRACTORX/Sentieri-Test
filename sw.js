@@ -1,5 +1,5 @@
-const SHELL = "sentieri-v2", TILES = "tiles-v2", MAX_TILES = 2500;
-const FILES = ["./", "index.html", "app.js", "manifest.webmanifest", "icon-192.png", "icon-512.png",
+const SHELL = "sentieri-v2.1", TILES = "tiles-v2", MAX_TILES = 2500;
+const FILES = ["./", "index.html", "app.js?v=2.1", "manifest.webmanifest", "icon-192.png", "icon-512.png",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css",
   "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"];
 
@@ -15,7 +15,7 @@ async function put(name, request, res) {
     if (keys.length > MAX_TILES) await cache.delete(keys[0]);
   }
 }
-const networkFirst = (e, name) => e.respondWith(fetch(e.request).then(res => {
+const networkFirst = (e, name) => e.respondWith(fetch(e.request.url, { cache: "no-cache" }).then(res => {
   if (res.ok) e.waitUntil(put(name, e.request, res.clone()));
   return res;
 }).catch(async () => (await caches.match(e.request, { ignoreSearch: true })) || Response.error()));

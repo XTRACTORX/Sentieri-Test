@@ -134,7 +134,8 @@ function renderLayers() {
   const base = (id, label) => opt(label, settings.base === id, () => { settings.base = id; changed(); });
   const changed = () => { store("settings", settings); applyLayers(); renderLayers(); };
   $("#layers").replaceChildren(base("map", "Mappa"), base("sat", "Satellite"), base("topo", "Curve di livello"), el("hr"),
-    opt("Segnavia", settings.trails, () => { settings.trails = !settings.trails; changed(); }));
+    opt("Segnavia", settings.trails, () => { settings.trails = !settings.trails; changed(); }),
+    el("small", { textContent: "Versione 2.1" }));
 }
 $("#bLayers").onclick = () => { renderLayers(); $("#layers").hidden = !$("#layers").hidden; };
 map.on("click", () => { $("#layers").hidden = true; hideResults(); });
